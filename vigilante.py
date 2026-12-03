@@ -121,7 +121,7 @@ def diagnostico(page):
                   placeholder: i.placeholder,
                   visible: !!(i.offsetWidth || i.offsetHeight)})),
                 texto: (hayClave || location.pathname.includes('login.xhtml'))
-                  ? document.body.innerText.replace(/\\s+/g, ' ').slice(0, 300)
+                  ? document.body.innerText.replace(/\\s+/g, ' ').slice(0, 700)
                   : '(omitido: ya no es la pagina de login)',
               };
             }"""
@@ -129,6 +129,65 @@ def diagnostico(page):
         print("DIAGNOSTICO:", json.dumps(info, ensure_ascii=False)[:1800])
     except Exception:
         print("DIAGNOSTICO: no se pudo leer la pagina")
+
+
+# Campos reales del login del SIGA (vistos en el diagnostico de la pagina).
+SEL_CODIGO = 'input[id="frmLogueo:itUsuario"]'
+SEL_DNI = 'input[id="frmLogueo:itSeguridad"]'
+SEL_CLAVE = 'input[id="frmLogueo:kbClave"]'  # la clave lleva teclado en pantalla
+
+
+def censurar(texto, *secretos):
+    """Quita tus datos de un texto antes de imprimirlo en un log publico."""
+    for s in secretos:
+        if s:
+            texto = texto.replace(s, "***")
+    return texto
+
+
+def iniciar_sesion(page, codigo, dni, clave):
+    """Llena el login y entra. Si falla, el error dice en que paso."""
+    paso = "esperar el formulario"
+    try:
+        page.wait_for_selector(SEL_CODIGO, timeout=30000)
+        paso = "escribir el codigo"
+        page.locator(SEL_CODIGO).fill(codigo, timeout=15000)
+        paso = "escribir el DNI"
+        page.locator(SEL_DNI).fill(dni, timeout=15000)
+
+        # La clave se escribe tecla por tecla, como una persona, para que el
+        # teclado en pantalla de la pagina registre cada pulsacion.
+        paso = "escribir la contrasena"
+        caja = page.locator(SEL_CLAVE)
+        caja.click(timeout=15000)
+        caja.press_sequentially(clave, delay=60)
+        try:  # el teclado en pantalla puede tapar el boton: se oculta
+            page.get_by_text("Ocultar", exact=True).first.click(timeout=2000)
+        except Exception:
+            pass
+
+        paso = "pulsar VALIDAR ACCESO"
+        boton = page.get_by_role("button", name=re.compile("VALIDAR ACCESO", re.I))
+        if boton.count() == 0:
+            boton = page.get_by_text(re.compile("VALIDAR ACCESO", re.I))
+        boton = boton.first
+        try:
+            boton.click(timeout=10000)
+        except Exception:
+            boton.dispatch_event("click", timeout=10000)  # por si algo lo tapa
+
+        paso = "esperar la pantalla de bienvenida"
+        page.wait_for_url(re.compile("bienvenido"), timeout=45000)
+    except Exception as e:
+        lineas = [
+            l.strip() for l in str(e).splitlines()
+            if l.strip() and "fill(" not in l and "press_sequentially(" not in l
+        ]
+        detalle = censurar(" | ".join(lineas)[:400], codigo, dni, clave)
+        diagnostico(page)
+        raise RuntimeError(
+            f"Fallo el login en el paso '{paso}': {type(e).__name__}: {detalle}"
+        ) from None
 
 
 def leer_notas():
@@ -168,23 +227,7 @@ def leer_notas():
             diagnostico(page)
             raise RuntimeError("No se pudo abrir la pagina de login (bloqueo o sitio caido?)")
 
-        try:
-            page.wait_for_selector("input:visible", timeout=30000)
-            # Los dos primeros campos de texto son codigo y DNI; el de clave es type=password.
-            campos = page.locator(
-                "input:visible:not([type=password]):not([type=hidden])"
-                ":not([type=button]):not([type=submit]):not([type=checkbox])"
-            )
-            if campos.count() < 2:
-                raise RuntimeError("No encontre los campos de codigo y DNI")
-            campos.nth(0).fill(codigo, timeout=15000)
-            campos.nth(1).fill(dni, timeout=15000)
-            page.locator("input[type=password]:visible").first.fill(clave, timeout=15000)
-            page.get_by_text(re.compile("VALIDAR ACCESO", re.I)).first.click(timeout=15000)
-            page.wait_for_url(re.compile("bienvenido"), timeout=45000)
-        except Exception as e:
-            diagnostico(page)
-            raise RuntimeError(f"Fallo el login ({type(e).__name__})") from None
+        iniciar_sesion(page, codigo, dni, clave)
 
         base = page.url.split("/WebAlumno/")[0]
         try:
@@ -259,7 +302,7 @@ def main():
         errores = guardado.get("errores", 0) + 1
         guardado["errores"] = errores
         guardar(guardado)
-        detalle = (str(e).splitlines() or [""])[0][:200]
+        detalle = (str(e).splitlines() or [""])[0][:450]
         print(f"Error {errores} seguido(s): {type(e).__name__}: {detalle}")
         if errores == ALERTA_TRAS_ERRORES:
             avisar(

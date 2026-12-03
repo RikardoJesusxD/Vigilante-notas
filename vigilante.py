@@ -11,6 +11,7 @@ notas ni datos personales en los logs. Todo lo sensible viaja solo a ntfy.
 import json
 import os
 import re
+import urllib.error
 import urllib.request
 from pathlib import Path
 
@@ -80,6 +81,32 @@ def avisar(titulo, mensaje, prioridad="default"):
     urllib.request.urlopen(req, timeout=30).read()
 
 
+def sondear(url):
+    """Pide la pagina de login SIN navegador y muestra como responde el servidor."""
+    cabeceras_ver = ("Content-Type", "Content-Disposition", "Server", "Location", "Content-Length")
+    req = urllib.request.Request(
+        url,
+        headers={
+            "User-Agent": (
+                "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
+                "(KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
+            ),
+            "Accept": "text/html,application/xhtml+xml",
+            "Accept-Language": "es-PE,es;q=0.9",
+        },
+    )
+    try:
+        with urllib.request.urlopen(req, timeout=30) as r:
+            cuerpo = r.read(300)
+            print("SONDEO", r.status, r.geturl(), {k: r.headers.get(k) for k in cabeceras_ver})
+            print("SONDEO cuerpo:", repr(cuerpo))
+    except urllib.error.HTTPError as e:
+        print("SONDEO HTTP", e.code, {k: e.headers.get(k) for k in cabeceras_ver})
+        print("SONDEO cuerpo:", repr(e.read(300)))
+    except Exception as e:
+        print("SONDEO error:", type(e).__name__, (str(e).splitlines() or [""])[0][:150])
+
+
 def diagnostico(page):
     """Imprime datos de la pagina de LOGIN para depurar (nunca texto de paginas con sesion)."""
     try:
@@ -137,6 +164,7 @@ def leer_notas():
                 motivo = (str(e).splitlines() or [""])[0][:150]
                 print(f"No pude abrir {url}: {motivo}")
         if not abierto:
+            sondear(URLS_LOGIN[0])
             diagnostico(page)
             raise RuntimeError("No se pudo abrir la pagina de login (bloqueo o sitio caido?)")
 

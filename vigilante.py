@@ -16,9 +16,9 @@ import urllib.request
 from pathlib import Path
 
 ESTADO = Path("estado.json")
+# OJO: el SIGA usa HTTPS en el puerto 80 (https://...:80), no http.
 URLS_LOGIN = [
-    "http://registro.uns.edu.pe:80/WebAlumno/faces/login.xhtml",
-    "https://registro.uns.edu.pe/WebAlumno/faces/login.xhtml",
+    "https://registro.uns.edu.pe:80/WebAlumno/faces/login.xhtml",
 ]
 ALERTA_TRAS_ERRORES = 4  # avisa si falla 4 veces seguidas (~1 hora)
 

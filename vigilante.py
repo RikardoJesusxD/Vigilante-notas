@@ -115,7 +115,7 @@ def diagnostico(page):
               const hayClave = !!document.querySelector('input[type=password]');
               return {
                 titulo: document.title,
-                url: location.href,
+                url: location.origin + location.pathname.split(';')[0],
                 inputs: [...document.querySelectorAll('input')].map(i => ({
                   tipo: i.type, id: i.id, name: i.name,
                   placeholder: i.placeholder,
@@ -190,6 +190,71 @@ def iniciar_sesion(page, codigo, dni, clave):
         ) from None
 
 
+JS_HAY_TABLA = r"""
+() => [...document.querySelectorAll('td')].some(td => /^\d+-\d+$/.test(td.innerText.trim()))
+"""
+
+# Solo estructura de la pagina: NUNCA nombres, notas ni texto del alumno (el log es publico).
+JS_DIAG_NOTAS = r"""
+() => {
+  const rx = /^\d+-\d+$/;
+  const visible = e => !!(e.offsetWidth || e.offsetHeight);
+  const avisos = [...document.querySelectorAll('.ui-messages, .ui-growl-message, .ui-dialog, .ui-message')]
+    .filter(visible).map(e => (e.innerText || '').replace(/\s+/g, ' ').trim())
+    .map(t => /sesi|expir|error|inici|dupl|activ|concurr|caduc/i.test(t) ? t.slice(0, 120) : '(texto oculto)')
+    .slice(0, 3);
+  return {
+    ruta: location.pathname.split(';')[0],
+    titulo: document.title,
+    tablas: document.querySelectorAll('table').length,
+    filas: document.querySelectorAll('tr').length,
+    celdas_con_codigo_de_curso: [...document.querySelectorAll('td')].filter(td => rx.test(td.innerText.trim())).length,
+    desplegables: [...document.querySelectorAll('select, .ui-selectonemenu')]
+      .map(s => ({id: s.id, opciones: s.options ? s.options.length : null})).slice(0, 6),
+    menu_visible: [...document.querySelectorAll('a, li, span, div')]
+      .filter(e => visible(e) && e.children.length === 0 && /^(notas|registro de calificaci|consolidado|historial|certificado)/i.test((e.innerText || '').trim()))
+      .map(e => e.innerText.trim().slice(0, 40)).slice(0, 8),
+    avisos,
+  };
+}
+"""
+
+
+def diagnostico_notas(page):
+    """Imprime solo la estructura de la pagina de notas (sin datos personales)."""
+    try:
+        print("DIAGNOSTICO NOTAS:", json.dumps(page.evaluate(JS_DIAG_NOTAS), ensure_ascii=False)[:1500])
+    except Exception:
+        print("DIAGNOSTICO NOTAS: no se pudo leer la pagina")
+
+
+def abrir_notas(page, base):
+    """Abre 'Registro de Calificaciones': primero por el menu y, si no, por la direccion directa."""
+    try:
+        page.locator("text=/^notas$/i >> visible=true").first.click(timeout=8000)
+        page.locator("text=/registro de calificaci/i >> visible=true").first.click(timeout=8000)
+        page.wait_for_url(re.compile("notasRegistro"), timeout=15000)
+        print("Notas: abierto por el menu")
+    except Exception:
+        print("Notas: el menu no funciono, pruebo la direccion directa")
+        page.goto(base + "/WebAlumno/faces/pages/notasRegistro.xhtml", wait_until="domcontentloaded")
+        print("Notas: abierto por la direccion directa")
+    try:
+        page.wait_for_load_state("networkidle", timeout=10000)
+    except Exception:
+        pass
+
+
+def cerrar_sesion(page):
+    """Cierra la sesion para no dejar sesiones abiertas en el SIGA."""
+    try:
+        page.get_by_text(re.compile("CERRAR SESI", re.I)).first.click(timeout=5000)
+        page.wait_for_timeout(1500)
+        print("Sesion cerrada")
+    except Exception:
+        print("No pude cerrar la sesion (se cerrara sola por tiempo)")
+
+
 def leer_notas():
     """Inicia sesion en el SIGA y devuelve {'cabeceras': [...], 'filas': [[...]]}."""
     from playwright.sync_api import sync_playwright
@@ -229,23 +294,20 @@ def leer_notas():
 
         iniciar_sesion(page, codigo, dni, clave)
 
+        print("Login correcto")
         base = page.url.split("/WebAlumno/")[0]
         try:
-            page.get_by_text("NOTAS", exact=True).first.click()
-            page.get_by_text(re.compile("Registro de Calificaci")).first.click()
-            page.wait_for_url(re.compile("notasRegistro"), timeout=20000)
-        except Exception:
-            page.goto(base + "/WebAlumno/faces/pages/notasRegistro.xhtml",
-                      wait_until="domcontentloaded")
-
-        try:
-            page.wait_for_load_state("networkidle", timeout=15000)
-        except Exception:
-            pass
-        page.wait_for_selector("tbody tr td")
-
-        datos = page.evaluate(JS_EXTRAER)
-        navegador.close()
+            abrir_notas(page, base)
+            try:
+                page.wait_for_function(JS_HAY_TABLA, timeout=30000)
+            except Exception:
+                diagnostico_notas(page)
+                raise RuntimeError("No aparecio la tabla de notas (ver DIAGNOSTICO NOTAS)") from None
+            datos = page.evaluate(JS_EXTRAER)
+            print(f"Filas leidas: {len(datos['filas'])}")
+        finally:
+            cerrar_sesion(page)
+            navegador.close()
 
     if not datos["filas"]:
         raise RuntimeError("No encontre la tabla de notas en la pagina")
